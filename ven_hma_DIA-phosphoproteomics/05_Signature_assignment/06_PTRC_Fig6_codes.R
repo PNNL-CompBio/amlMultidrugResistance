@@ -47,7 +47,7 @@ ggplot(xx, aes(x = subcohort, y = signal, fill = subcohort)) +
   geom_boxplot()+
   scale_x_discrete(labels=c("Norelapse"="Responder", "Relapse"="Relapse", "Refractory"="Refractory"))+
   scale_fill_manual(values=c('slategrey','darkgrey','black'))+
-    theme_minimal(base_size = 12,legend.position=NULL) +
+    theme_minimal(base_size = 12)+theme(legend.position='none') +
   labs(y = paste("signal"), x = '', title = "")
 
 ggsave('fig6a.pdf')
@@ -73,7 +73,8 @@ pm <- synapser::synGet('syn78601679')$path
 pd <- synapser::synGet('syn51674470')$path
 BeatAML <- read.xlsx(ps, check.names=FALSE)
 BeatAMDrug <- read.csv(pd)
-BeatAMDrug <- BeatAMDrug[intersect(grep("Venetoclax",BeatAMDrug$inhibitor),grep("Aza",BeatAMDrug$inhibitor)),] |>
+BeatAMDrug <- BeatAMDrug[intersect(grep("Venetoclax",BeatAMDrug$inhibitor),
+  grep("Aza",BeatAMDrug$inhibitor)),] |>
   dplyr::select(Barcode.ID='sample_id',inhibitor,auc)
 
 BeatAMLmeta <- read.xlsx(pm, check.names=FALSE) |>
@@ -103,7 +104,7 @@ BeatAML <- BeatAML%>% select(,-2) %>% group_by(gene_site) %>%
             across(everything(), sum, na.rm=TRUE))
 
 ## check how many phosphosites overlap between EXP28 and BeatAML
-comSite <- merge(BeatAML, df, by.x="gene_site", by.y="feature")
+comSite <- merge(BeatAML, df, by.x="gene_site", by.y="SITE")
 
 ## build a MSnSet using BeatAML data
 exprs <- BeatAML %>% arrange(., gene_site) %>% tibble::column_to_rownames(var="gene_site") %>% as.matrix()
@@ -129,6 +130,7 @@ ll = beataml_210_predictions %>% filter(Specimen.access.group.concatenated %in% 
 ll = beataml_210_predictions %>% filter(specimen.location == "OHSU")
 ll <- ll %>% mutate(auc = as.numeric(auc))
 
+write.xlsx(ll,file='Table_S6_BeatAMlScores.xlsx')
 a = cor.test(ll$auc, ll$signal)
 a
 line_slope = coef(lm(ll$signal ~ ll$auc))[[2]]
