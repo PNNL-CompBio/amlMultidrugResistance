@@ -52,10 +52,18 @@ run_deseq2 <- function(
   
   # Run DESeq, encode Black v. White contrast
   dds <- DESeq(dds)
-  results <- results(dds, contrast=c("Race","Black","White"))
+
+  # Correct LFCs, use workaround to prevent sign flip  
+  dds_shrink <- dds
+  if ("replaceCounts" %in% assayNames(dds_shrink)) {
+    counts(dds_shrink) <- counts(dds, replaced = TRUE)
+  }
   
-  # Run LFC shrinkage, trim to LFC > 0
-  results <- lfcShrink(dds, coef="Race_White_vs_Black")
+  results <- lfcShrink(
+    dds_shrink, 
+    coef = "Race_White_vs_Black",
+    type = "apeglm"
+  )
   
   # Plot volcano
   volcano <- EnhancedVolcano(
