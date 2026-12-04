@@ -679,10 +679,10 @@ def get_iscore():
     iscore_genes = iscore_genes.loc[
         iscore_genes.index.intersection(data.columns), "beta mean"
     ]
-    data = np.log2(data.loc[:, iscore_genes.index])
+    data = np.log2(data.loc[:, iscore_genes.index] + 1)
 
     iscores = data * iscore_genes
-    iscores.replace({-np.inf: 0}, inplace=True)
     iscores = iscores.sum(axis=1)
+    iscores.name = "iScore"
 
     return iscores
