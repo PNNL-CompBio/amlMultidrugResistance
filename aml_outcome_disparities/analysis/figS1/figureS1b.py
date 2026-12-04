@@ -1,15 +1,12 @@
-"""Plots figure S1b: Cell Type Score Comparisons"""
+"""Plots figure S1b: Mutation Waterfall"""
 
 from os.path import abspath, dirname
 
 import numpy as np
-import pandas as pd
 import seaborn as sns
-from scipy.stats import false_discovery_control, ttest_ind
 
 from pilot.data_import import import_meta
 from pilot.figures.figure_setup import get_setup
-from pilot.gene_analysis import cell_type_scores_vg
 
 FILE_DIR = dirname(abspath(__file__))
 RACE_COLORS = {"Black": "tab:red", "White": "tab:purple"}
@@ -18,100 +15,122 @@ RACE_COLORS = {"Black": "tab:red", "White": "tab:purple"}
 def make_figure():
     # Import meta data
     meta = import_meta()
+    meta = meta.drop("FLT3", axis=1)
+    meta = meta.loc[
+        ~meta.index.str.endswith("Bridge"),
+        :
+    ]
 
-    # Get cell type scores
-    ct_scores = cell_type_scores_vg()
+    # Split Black and White patients
+    black_mutations = (meta.loc[
+        meta.loc[:, "Race"] == "Black",
+        "ASXL1":"ZRSR2"
+    ] == "Mutant").astype(int)
+    white_mutations = (meta.loc[
+        meta.loc[:, "Race"] == "White",
+        "ASXL1":"ZRSR2"
+    ] == "Mutant").astype(int)
 
-    # Get patients with meta data and RNA
-    races = meta.loc[ct_scores.index.intersection(meta.index), "Race"]
-    ct_scores = ct_scores.loc[races.index, :]
+    # Trim to mutations present in at least 5 patients in either Race
+    black_mutations = black_mutations.loc[
+        :,
+        np.logical_or(
+            black_mutations.sum(axis=0) > 5,
+            white_mutations.sum(axis=0) > 5
+        )
+    ]
+    white_mutations = white_mutations.loc[:, black_mutations.columns]
 
     # Setup figure
     fig, axes = get_setup(
         2,
-        3,
+        2,
         fig_params={
-            "figsize": (9, 6),
-        },
-    )
-    axes = axes.flatten()
-
-    # Run t-test to compare cell type scores between Black and White patients
-    t_res = ttest_ind(
-        ct_scores.loc[races == "Black", :],
-        ct_scores.loc[races == "White", :],
-        axis=0,
-    )
-    t_stats = pd.Series(t_res.statistic, dtype=float, index=ct_scores.columns)
-    p_vals = pd.Series(
-        false_discovery_control(t_res.pvalue),
-        dtype=float,
-        index=ct_scores.columns,
+            "figsize": (8, 6),
+            "width_ratios": (4, 1)
+        }
     )
 
-    # Add Race column to data, filter to only black and white patients
-    ct_scores.loc[:, "Race"] = races
-    ct_scores = ct_scores.loc[
-        ct_scores.loc[:, "Race"].isin(["Black", "White"]), :
-    ]
-    for ax, cell_type in zip(axes, ct_scores.columns[:6]):
-        sns.stripplot(
-            ct_scores,
-            x="Race",
-            y=cell_type,
-            hue="Race",
-            palette=RACE_COLORS,
-            ax=ax,
+    # Iterate through Black, White patients
+    for row_index, (race, dataset) in enumerate(
+        zip(
+            ["Black", "White"],
+            [black_mutations, white_mutations]
         )
+    ):
+        # Get waterfall and bar plot axes
+        waterfall_ax = axes[row_index, 0]
+        bar_ax = axes[row_index, 1]
 
-        white_scores = ct_scores.loc[
-            ct_scores.loc[:, "Race"] == "White", cell_type
+        mutation_sums = (dataset > 0).sum(axis=0).sort_values(ascending=False)
+
+        # Sort mutations by frequency
+        dataset = dataset.loc[
+            :,
+            mutation_sums.index
         ]
-        black_scores = ct_scores.loc[
-            ct_scores.loc[:, "Race"] == "Black", cell_type
-        ]
-        ax.errorbar(
-            0,
-            white_scores.mean(),
-            yerr=1.96 * (white_scores.std() / np.sqrt(len(white_scores))),
-            capsize=5,
-            markersize=10,
-            linewidth=3,
-            markeredgewidth=3,
-            marker=".",
-            color="k",
-            zorder=10,
-        )
-        ax.errorbar(
-            1,
-            white_scores.mean(),
-            yerr=1.96 * (black_scores.std() / np.sqrt(len(black_scores))),
-            capsize=5,
-            markersize=10,
-            linewidth=3,
-            markeredgewidth=3,
-            marker=".",
-            color="k",
-            zorder=10,
+        dataset = dataset.sort_values(
+            by=list(dataset.columns),
+            ascending=False,
+            axis=0
+        ).T
+
+        # Plot waterfall
+        sns.heatmap(
+            dataset,
+            ax=waterfall_ax,
+            cmap="Greys",
+            linewidths=0.1,
+            linecolor="tab:grey",
+            cbar=False
         )
 
-        y_lim = ax.get_ylim()
-        ax.set(
-            ylabel=f"{cell_type} score",
-            xlim=(-0.5, 1.5),
-            ylim=(y_lim[0], y_lim[1] + 0.1),
+        # Format waterfall plot, label ticks and axes
+        waterfall_ax.set_xticks([])
+        waterfall_ax.set(
+            title=f"{race} Patients",
+            yticks=np.arange(0.5, dataset.shape[0]),
+            yticklabels=dataset.index
         )
-        ax.grid(True)
-        ax.text(
-            0.99,
-            0.99,
-            s=f"t-stat: {round(t_stats.loc[cell_type], 3)}\n"
-            f"q-value: {round(p_vals.loc[cell_type], 3)}\n",
-            ha="right",
-            ma="right",
-            va="top",
-            transform=ax.transAxes,
+
+        # Plot number of patients with each mutation
+        bar_ax.barh(
+            np.arange(0.5, len(mutation_sums), 1),
+            mutation_sums / dataset.shape[1],
+            zorder=3
         )
+
+        # Format bar plot ticks and limits
+        bar_ax.set(
+            xticks=np.arange(0, 0.5, 0.1),
+            xlim=(0, 0.5),
+            ylim=(0, dataset.shape[0]),
+            yticks=[]
+        )
+        bar_ax.grid(True, zorder=0)
+
+        # Label bottom barplot
+        if row_index == 1:
+            bar_ax.set_xlabel("Proportion of patients\nwith mutation")
+        else:
+            bar_ax.set_xticklabels([])
+
+        # Turn off frame, invert y-axis to match heatmap
+        bar_ax.set_frame_on(False)
+        bar_ax.yaxis.set_inverted(True)
+
+        # Denote mutation percentage
+        lim = bar_ax.get_xlim()
+        lim = lim[1] - lim[0]
+        for offset, gene in enumerate(mutation_sums.index):
+            bar_ax.text(
+                (mutation_sums.loc[gene] / dataset.shape[1]) + (lim * 0.01),
+                0.5 + offset,
+                ha="left",
+                ma="left",
+                va="center",
+                s=int(mutation_sums.loc[gene])
+            )
 
     return fig
 
