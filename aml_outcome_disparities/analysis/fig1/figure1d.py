@@ -1,114 +1,194 @@
-"""Plots figure 1d: Race/LIMMA Comparisons."""
+"""Plots figure 1d: Dataset Missingness Across Variables."""
 
-from os.path import abspath, dirname, join
-import os
+from collections import OrderedDict
+from os.path import abspath, dirname
 
+import numpy as np
 import pandas as pd
-import rpy2.robjects as ro
-from rpy2.robjects import pandas2ri
-from rpy2.robjects.conversion import localconverter
-from pilot.data_import import (import_acetyl, import_global, import_meta,
-                               import_phospho, import_rna, import_metabolites,
-                               import_lipids)
+import seaborn as sns
+from matplotlib.colors import LinearSegmentedColormap
 
-DATASET_FUNCS = {
-    "Transcriptomics": import_rna,
-    "Global Proteomics": import_global,
-    "Lipidomics": import_lipids,
-    "Metabolomics": import_metabolites,
-    "Acetylomics": import_acetyl,
-    "Phosphoproteomics": import_phospho
+from pilot.data_import import (
+    import_acetyl,
+    import_global,
+    import_lipids,
+    import_meta,
+    import_metabolites,
+    import_phospho,
+    import_rna,
+    syn_login,
+)
+from pilot.figures.figure_setup import get_setup
+
+FILE_DIR = dirname(abspath(__file__))
+META_VARS = ["Study", "Source", "NPM1", "FLT3_ITD", "Sex", "Race", "Age"]
+COLORS = {
+    "Race": OrderedDict(
+        [
+            ("Black", "tab:red"),
+            ("White", "tab:purple"),
+            ("HispNative","#393b79"),
+            ("Asian", "#ce6dbd"),
+            ("Multiracial", "#ad494a"),
+            ("Pacific Islander", "tab:cyan"),
+            ("Unknown", "lightgrey")
+        ]
+    ),
+    "Sex": OrderedDict(
+        [
+            ("Male", "#8c6d31"),
+            ("Female", "#bd9e39")
+        ]
+    ),
+    "Source": OrderedDict(
+        [
+            ("BeatAML", "#2ca02c"),
+            ("newSamples", "#98df8a")
+        ]
+    ),
+    "Study": OrderedDict(
+        [
+            ("BeatAML", "#1f77b4"),
+            ("pilotStudy", "#ff7f0e")
+        ]
+    ),
+    "NPM1": OrderedDict(
+        [
+            ("Mutant", "#6b6ecf"),
+            ("WT", "#9c9ede")
+        ]
+    ),
+    "FLT3_ITD": OrderedDict(
+        [
+            ("Mutant", "#637939"),
+            ("WT", "#8ca252")
+        ]
+    )
 }
-REPO_PATH = abspath(dirname(dirname(dirname(__file__))))
 
 
 def make_figure():
-    # Import metadata
-    meta = import_meta()
+    # Get synapse client, import metadata
+    syn = syn_login()
+    meta = import_meta(syn)
 
-    # Setup directory for svg files
-    os.makedirs(
-        "volcano_svgs",
-        exist_ok=True
+    # Sort patients by Study, Source, Race, then Age
+    meta.sort_values(
+        META_VARS,
+        inplace=True
+    )
+    meta = meta.loc[:, META_VARS]
+
+    # Get datasets
+    datasets = {
+        "RNA-seq": import_rna,
+        "Global Proteomics": import_global,
+        "Acetylomics": import_acetyl,
+        "Phosphoproteomics": import_phospho,
+        "Metabolomics": import_metabolites,
+        "Lipidomics": import_lipids
+    }
+
+    # Track missingness
+    present_data = pd.DataFrame(
+        np.nan,
+        index=list(datasets.keys()),
+        columns=meta.index,
+        dtype=float
+    )
+    for dataset_name, dataset_func in datasets.items():
+        data = pd.concat(dataset_func(syn))
+        present_data.loc[
+            dataset_name,
+            data.index.intersection(present_data.columns)
+        ] = 1
+
+    # Setup figure
+    fig, axes = get_setup(
+        len(META_VARS) + 1,
+        1,
+        fig_params={
+            "dpi": 500,
+            "figsize": (7, 2.5),
+            "height_ratios": [1] * len(META_VARS) + [6]
+        }
     )
 
-    # Source LIMMA function
-    r_source = ro.r["source"]
-    r_source(
-        join(
-            REPO_PATH,
-            "src",
-            "r",
-            "proteomics",
-            "limma_correlations.R"
+    # Plot categorical variables
+    for ax, variable in zip(axes, META_VARS[:-1]):
+        # Get variable, recolor
+        var_col = meta.loc[:, variable]
+        colors = COLORS[variable]
+        sub = {key: index for index, key in enumerate(colors.keys())}
+        var_col = var_col.replace(sub).to_frame().astype(float).T
+
+        # Convert variable coloring to colormap for heatmap
+        cmap = LinearSegmentedColormap.from_list(
+            "categories",
+            list(colors.values())
         )
+
+        # Plot variable
+        heatmap = sns.heatmap(
+            var_col,
+            ax=ax,
+            cmap=cmap,
+            cbar=False,
+            linewidths=0.05
+        )
+        heatmap.set_facecolor("lightgrey")
+
+        # Remove ticks
+        ax.set(
+            xticks=[],
+            yticks=[0.5]
+        )
+        ax.set_yticklabels([variable], rotation=0)
+
+    # Plot age
+    ax = axes[-2]
+    heatmap = sns.heatmap(
+        meta.loc[:, "Age"].astype(float).to_frame().T,
+        ax=ax,
+        cmap="Oranges",
+        linewidths=0.05
     )
-    run_limma = ro.globalenv["run_limma"]
+    heatmap.set_facecolor("lightgrey")
+    ax.set(
+        xticks=[],
+        yticks=[0.5],
+    )
+    ax.set_yticklabels(["Age"], rotation=0)
 
-    # Iterate through datasets
-    for dataset_name, data_func in DATASET_FUNCS.items():
-        # Use DESeq2 for RNA-seq
-        if dataset_name == "Transcriptomics":
-            # Import RNA-seq, remove genes without symbols
-            data = pd.concat(data_func(tpm=False))
-            data = data.loc[:, ~data.columns.str.startswith("ENSG")].astype(int)
+    # Double values for new measurements
+    present_data.loc[
+        ["Global Proteomics", "Phosphoproteomics"],
+        meta.loc[:, "Study"] == "pilotStudy"
+    ] *= 2
+    present_data.loc[
+        ["Metabolomics", "Lipidomics", "Acetylomics"],
+        :
+    ] *= 2
 
-            # Trim to patients with metadata
-            data_meta = meta.loc[
-                data.index.intersection(meta.index),
-                :
-            ]
-            data = data.loc[data_meta.index, :]
+    # Plot data missingness
+    ax = axes[-1]
+    heatmap = sns.heatmap(
+        present_data,
+        ax=ax,
+        cmap="Grays",
+        cbar=False,
+        linewidths=0.05,
+        vmin=0,
+        vmax=2
+    )
+    heatmap.set_facecolor("white")
+    ax.set(
+        xticks=[],
+        yticks=np.arange(0.5, present_data.shape[0], 1),
+        yticklabels=present_data.index
+    )
 
-            # Convert Python objects to R
-            with localconverter(ro.default_converter + pandas2ri.converter):
-                data_r = ro.conversion.py2rpy(data)
-                data_meta_r = ro.conversion.py2rpy(data_meta)
-
-            # Source DESeq2 function
-            r_source = ro.r["source"]
-            r_source(
-                join(
-                    REPO_PATH,
-                    "src",
-                    "r",
-                    "rna",
-                    "differential_expression.R"
-                )
-            )
-            run_deseq = ro.globalenv["run_deseq2"]
-
-            # Run DESeq2, save volcano plot
-            run_deseq(
-                data_r,
-                data_meta_r,
-                p_cutoff=0.05,
-                save_plot=f"volcano_svgs/{dataset_name}.svg"
-            )
-        # Use LIMMA for other 'omes
-        else:
-            # Import dataset
-            data = pd.concat(data_func())
-            data = data.loc[
-                data.index.intersection(meta.index),
-                :
-            ]
-            data_meta = meta.loc[data.index, :]
-
-            # Convert Python objects to R
-            with localconverter(ro.default_converter + pandas2ri.converter):
-                data_r = ro.conversion.py2rpy(data)
-                data_meta_r = ro.conversion.py2rpy(data_meta)
-
-            # Run LIMMA, save volcano plot
-            run_limma(
-                data_r,
-                data_meta_r,
-                p_cutoff=0.05,
-                save_plot=f"volcano_svgs/{dataset_name}.svg"
-            )
-
-    return None
+    return fig
 
 
 if __name__ == "__main__":

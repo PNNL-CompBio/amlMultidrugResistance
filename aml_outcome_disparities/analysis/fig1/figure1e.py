@@ -1,192 +1,116 @@
-"""Plots figure 1e: Dataset Missingness Across Variables."""
+"""Plots figure 1e: Mutation Waterfall"""
 
-from collections import OrderedDict
 from os.path import abspath, dirname
 
 import numpy as np
-import pandas as pd
 import seaborn as sns
-from matplotlib.colors import LinearSegmentedColormap
 
-from pilot.data_import import (
-    import_acetyl,
-    import_global,
-    import_lipids,
-    import_meta,
-    import_metabolites,
-    import_phospho,
-    import_rna,
-    syn_login,
-)
+from pilot.data_import import import_meta
 from pilot.figures.figure_setup import get_setup
 
 FILE_DIR = dirname(abspath(__file__))
-META_VARS = ["Study", "Source", "NPM1", "FLT3_ITD", "Sex", "Race", "Age"]
-COLORS = {
-    "Race": OrderedDict(
-        [
-            ("Black", "tab:red"),
-            ("White", "tab:purple"),
-            ("HispNative","#393b79"),
-            ("Asian", "#ce6dbd"),
-            ("Multiracial", "#ad494a"),
-            ("Pacific Islander", "tab:cyan"),
-            ("Unknown", "lightgrey")
-        ]
-    ),
-    "Sex": OrderedDict(
-        [
-            ("Male", "#8c6d31"),
-            ("Female", "#bd9e39")
-        ]
-    ),
-    "Source": OrderedDict(
-        [
-            ("BeatAML", "#2ca02c"),
-            ("newSamples", "#98df8a")
-        ]
-    ),
-    "Study": OrderedDict(
-        [
-            ("BeatAML", "#1f77b4"),
-            ("pilotStudy", "#ff7f0e")
-        ]
-    ),
-    "NPM1": OrderedDict(
-        [
-            ("Mutant", "#6b6ecf"),
-            ("WT", "#9c9ede")
-        ]
-    ),
-    "FLT3_ITD": OrderedDict(
-        [
-            ("Mutant", "#637939"),
-            ("WT", "#8ca252")
-        ]
-    )
-}
+RACE_COLORS = {"Black": "tab:red", "White": "tab:purple"}
 
 
 def make_figure():
-    # Get synapse client, import metadata
-    syn = syn_login()
-    meta = import_meta(syn)
+    # Import meta data
+    meta = import_meta()
+    meta = meta.drop("FLT3", axis=1)
+    meta = meta.loc[
+        ~meta.index.str.endswith("Bridge"),
+        :
+    ]
 
-    # Sort patients by Study, Source, Race, then Age
-    meta.sort_values(
-        META_VARS,
-        inplace=True
-    )
-    meta = meta.loc[:, META_VARS]
+    # Split Black and White patients
+    mutations = (meta.loc[
+        :,
+        "ASXL1":"ZRSR2"
+    ] == "Mutant").astype(int)
 
-    # Get datasets
-    datasets = {
-        "RNA-seq": import_rna,
-        "Global Proteomics": import_global,
-        "Acetylomics": import_acetyl,
-        "Phosphoproteomics": import_phospho,
-        "Metabolomics": import_metabolites,
-        "Lipidomics": import_lipids
-    }
-
-    # Track missingness
-    present_data = pd.DataFrame(
-        np.nan,
-        index=list(datasets.keys()),
-        columns=meta.index,
-        dtype=float
-    )
-    for dataset_name, dataset_func in datasets.items():
-        data = pd.concat(dataset_func(syn))
-        present_data.loc[
-            dataset_name,
-            data.index.intersection(present_data.columns)
-        ] = 1
+    # Trim to mutations present in at least 10 patients in either Race
+    mutations = mutations.loc[
+        :,
+        mutations.sum(axis=0) > 10
+    ]
 
     # Setup figure
     fig, axes = get_setup(
-        len(META_VARS) + 1,
         1,
+        2,
         fig_params={
-            "dpi": 500,
-            "figsize": (7, 2.5),
-            "height_ratios": [1] * len(META_VARS) + [6]
+            "figsize": (8, 3),
+            "width_ratios": (4, 1)
         }
     )
 
-    # Plot categorical variables
-    for ax, variable in zip(axes, META_VARS[:-1]):
-        # Get variable, recolor
-        var_col = meta.loc[:, variable]
-        colors = COLORS[variable]
-        sub = {key: index for index, key in enumerate(colors.keys())}
-        var_col = var_col.replace(sub).to_frame().astype(float).T
+    # Get waterfall and bar plot axes
+    waterfall_ax = axes[0]
+    bar_ax = axes[1]
 
-        # Convert variable coloring to colormap for heatmap
-        cmap = LinearSegmentedColormap.from_list(
-            "categories",
-            list(colors.values())
+    # Get sum of mutations
+    mutation_sums = (mutations > 0).sum(axis=0).sort_values(ascending=False)
+
+    # Sort mutations by frequency
+    mutations = mutations.loc[
+        :,
+        mutation_sums.index
+    ]
+    mutations = mutations.sort_values(
+        by=list(mutations.columns),
+        ascending=False,
+        axis=0
+    ).T
+
+    # Plot waterfall
+    sns.heatmap(
+        mutations,
+        ax=waterfall_ax,
+        cmap="Greys",
+        linewidths=0.1,
+        linecolor="tab:grey",
+        cbar=False
+    )
+
+    # Format waterfall plot, label ticks and axes
+    waterfall_ax.set_xticks([])
+    waterfall_ax.set(
+        ylabel="Mutation",
+        yticks=np.arange(0.5, mutations.shape[0]),
+        yticklabels=mutations.index
+    )
+
+    # Plot number of patients with each mutation
+    bar_ax.barh(
+        np.arange(0.5, len(mutation_sums), 1),
+        mutation_sums / mutations.shape[1],
+        zorder=3
+    )
+
+    # Format bar plot ticks and limits
+    bar_ax.set(
+        xticks=np.arange(0, 0.5, 0.1),
+        xlim=(0, 0.5),
+        ylim=(0, mutations.shape[0]),
+        yticks=[]
+    )
+    bar_ax.grid(True, zorder=0)
+
+    # Turn off frame, invert y-axis to match heatmap
+    bar_ax.set_frame_on(False)
+    bar_ax.yaxis.set_inverted(True)
+
+    # Denote mutation percentage
+    lim = bar_ax.get_xlim()
+    lim = lim[1] - lim[0]
+    for offset, gene in enumerate(mutation_sums.index):
+        bar_ax.text(
+            (mutation_sums.loc[gene] / mutations.shape[1]) + (lim * 0.01),
+            0.5 + offset,
+            ha="left",
+            ma="left",
+            va="center",
+            s=int(mutation_sums.loc[gene])
         )
-
-        # Plot variable
-        heatmap = sns.heatmap(
-            var_col,
-            ax=ax,
-            cmap=cmap,
-            cbar=False,
-            linewidths=0.05
-        )
-        heatmap.set_facecolor("lightgrey")
-
-        # Remove ticks
-        ax.set(
-            xticks=[],
-            yticks=[0.5]
-        )
-        ax.set_yticklabels([variable], rotation=0)
-
-    # Plot age
-    ax = axes[-2]
-    heatmap = sns.heatmap(
-        meta.loc[:, "Age"].astype(float).to_frame().T,
-        ax=ax,
-        cmap="Oranges",
-        linewidths=0.05
-    )
-    heatmap.set_facecolor("lightgrey")
-    ax.set(
-        xticks=[],
-        yticks=[0.5],
-    )
-    ax.set_yticklabels(["Age"], rotation=0)
-
-    # Double values for new measurements
-    present_data.loc[
-        ["Global Proteomics", "Phosphoproteomics"],
-        meta.loc[:, "Study"] == "pilotStudy"
-    ] = 2
-    present_data.loc[
-        ["Metabolomics", "Lipidomics", "Acetylomics"],
-        :
-    ] = 2
-
-    # Plot data missingness
-    ax = axes[-1]
-    heatmap = sns.heatmap(
-        present_data,
-        ax=ax,
-        cmap="Grays",
-        cbar=False,
-        linewidths=0.05,
-        vmin=0,
-        vmax=2
-    )
-    heatmap.set_facecolor("white")
-    ax.set(
-        xticks=[],
-        yticks=np.arange(0.5, present_data.shape[0], 1),
-        yticklabels=present_data.index
-    )
 
     return fig
 

@@ -3,15 +3,18 @@
 from collections import OrderedDict
 
 import numpy as np
+import pandas as pd
 from matplotlib.patches import Patch
+from scipy.stats import ttest_ind
 
 from pilot.data_import import import_meta
-from pilot.figures.figure_setup import get_setup
+from pilot.figures.figure_setup import compare_means, get_setup
 
 
 def make_figure():
     # Import metadata
     meta = import_meta()
+    meta = meta.loc[meta.loc[:, "Race"].isin(["Black", "White"]), :]
 
     # Setup figure
     fig, ax = get_setup(
@@ -26,7 +29,7 @@ def make_figure():
     mutation_groups = OrderedDict([
         (
             "All",
-            meta.loc[meta.loc[:, "Race"].isin(["Black", "White"]), :].index
+            meta.index
         ),
         (
             "WT",
@@ -70,10 +73,22 @@ def make_figure():
         )
     ])
 
+    # Store p-values for comparing mean age
+    p_values = pd.Series(
+        0,
+        index=mutation_groups.keys(),
+        dtype=float
+    )
+
     # Iterate through mutation groups
     for offset, (group_name, patients) in enumerate(mutation_groups.items()):
         # Trim to patients matching mutation group
         _meta = meta.loc[patients, :]
+
+        p_values.loc[group_name] = ttest_ind(
+            _meta.loc[_meta.loc[:, "Race"] == "Black", "Age"].dropna(),
+            _meta.loc[_meta.loc[:, "Race"] == "White", "Age"].dropna()
+        )[1]
 
         # Plot Black patients
         ax.barh(
@@ -88,6 +103,7 @@ def make_figure():
             color="tab:red",
             zorder=3
         )
+
         # Plot White patients
         ax.barh(
             offset * 3 + 1,
